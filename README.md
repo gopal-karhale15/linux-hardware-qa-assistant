@@ -27,6 +27,7 @@ An AI-powered command-line assistant that answers natural-language questions abo
 ```text
 linux-hardware-qa-assistant/
 ├── .gitignore
+├── .env.example
 ├── README.md
 ├── requirements.txt
 ├── hardware.py
@@ -50,7 +51,7 @@ linux-hardware-qa-assistant/
 ### 2. Install Linux utilities
 
     sudo apt update
-    sudo apt install -y util-linux pciutils dmidecode
+    sudo apt install -y util-linux pciutils
 
 ### 3. Create and activate virtual environment
 
@@ -99,6 +100,7 @@ Never upload your actual API key to GitHub.
 - Command execution has a timeout.
 - API credentials are stored in environment variables.
 - `.env` and virtual-environment files are excluded from Git.
+- `.env.example` provides a placeholder for API configuration without exposing credentials.
 
 ## WSL2 Compatibility and Limitations
 
