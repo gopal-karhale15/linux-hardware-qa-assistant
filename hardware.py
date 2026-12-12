@@ -1,25 +1,31 @@
-
+import json
 import platform
-import subprocess
 import re
+import subprocess
+
+
+ALLOWED_COMMANDS = {
+    "lscpu": ["lscpu"],
+    "free": ["free", "-b"],
+    "lsblk": [
+        "lsblk",
+        "--json",
+        "-o",
+        "NAME,SIZE,TYPE,MOUNTPOINT,MODEL,TRAN"
+    ],
+    "lspci": ["lspci"],
+}
 
 
 def run_safe_command(command):
-    """Run only predefined read-only hardware commands."""
+    """Execute only predefined read-only hardware commands."""
 
-    allowed_commands = {
-        "lscpu": ["lscpu"],
-        "free": ["free", "-h"],
-        "lsblk": ["lsblk", "-o", "NAME,SIZE,TYPE,MOUNTPOINT"],
-        "lspci": ["lspci"],
-    }
-
-    if command not in allowed_commands:
+    if command not in ALLOWED_COMMANDS:
         return {"error": "Command is not allowed"}
 
     try:
         result = subprocess.run(
-            allowed_commands[command],
+            ALLOWED_COMMANDS[command],
             capture_output=True,
             text=True,
             timeout=10,
@@ -29,7 +35,7 @@ def run_safe_command(command):
         return {"data": result.stdout.strip()}
 
     except subprocess.TimeoutExpired:
-        return {"error": "Command timed out"}
+        return {"error": f"{command} command timed out"}
 
     except subprocess.CalledProcessError:
         return {"error": f"{command} execution failed"}
@@ -47,24 +53,41 @@ def get_cpu_info():
     if "error" in result:
         return result
 
-    output = result["data"]
+    cpu_data = {}
 
-    model = re.search(r"Model name:\s*(.+)", output)
-    cores = re.search(r"Core\(s\) per socket:\s*(\d+)", output)
-    sockets = re.search(r"Socket\(s\):\s*(\d+)", output)
-    threads = re.search(r"CPU\(s\):\s*(\d+)", output)
+    for line in result["data"].splitlines():
+        if ":" in line:
+            key, value = line.split(":", 1)
+            cpu_data[key.strip()] = value.strip()
 
-    physical_cores = None
+    try:
+        cores_per_socket = int(
+            cpu_data.get("Core(s) per socket", 0)
+        )
+        sockets = int(cpu_data.get("Socket(s)", 0))
 
-    if cores and sockets:
         physical_cores = (
-            int(cores.group(1)) * int(sockets.group(1))
+            cores_per_socket * sockets
+            if cores_per_socket and sockets
+            else None
         )
 
+        threads = int(cpu_data["CPU(s)"])
+
+    except (ValueError, KeyError):
+        physical_cores = None
+        threads = None
+
     return {
-        "model": model.group(1).strip() if model else "Unknown",
-        "cores": physical_cores,
-        "threads": int(threads.group(1)) if threads else None
+        "model": (
+            cpu_data.get("Model name")
+            or cpu_data.get("BIOS Model name")
+            or "Unknown"
+        ),
+        "architecture": cpu_data.get("Architecture", "Unknown"),
+        "physical_cores": physical_cores,
+        "threads": threads,
+        "vendor": cpu_data.get("Vendor ID", "Unknown")
     }
 
 
@@ -74,7 +97,25 @@ def get_ram_info():
     if "error" in result:
         return result
 
-    return {"raw_output": result["data"]}
+    lines = result["data"].splitlines()
+
+    for line in lines:
+        parts = line.split()
+
+        if parts and parts[0] == "Mem:" and len(parts) >= 7:
+            try:
+                return {
+                    "total_bytes": int(parts[1]),
+                    "used_bytes": int(parts[2]),
+                    "free_bytes": int(parts[3]),
+                    "shared_bytes": int(parts[4]),
+                    "buff_cache_bytes": int(parts[5]),
+                    "available_bytes": int(parts[6])
+                }
+            except ValueError:
+                return {"error": "Unable to parse RAM information"}
+
+    return {"error": "RAM information not found"}
 
 
 def get_storage_info():
@@ -83,7 +124,29 @@ def get_storage_info():
     if "error" in result:
         return result
 
-    return {"raw_output": result["data"]}
+    try:
+        data = json.loads(result["data"])
+        devices = []
+
+        def extract_devices(device_list):
+            for device in device_list:
+                devices.append({
+                    "name": device.get("name"),
+                    "size": device.get("size"),
+                    "type": device.get("type"),
+                    "mountpoint": device.get("mountpoint"),
+                    "model": device.get("model"),
+                    "transport": device.get("tran")
+                })
+
+                extract_devices(device.get("children", []))
+
+        extract_devices(data.get("blockdevices", []))
+
+        return {"devices": devices}
+
+    except (json.JSONDecodeError, TypeError):
+        return {"error": "Unable to parse storage information"}
 
 
 def get_gpu_info():
@@ -93,17 +156,18 @@ def get_gpu_info():
         return result
 
     gpu_lines = [
-        line
+        line.strip()
         for line in result["data"].splitlines()
         if re.search(
-            r"VGA|3D controller|Display controller",
+            r"VGA compatible controller|3D controller|Display controller",
             line,
             re.I
         )
     ]
 
     return {
-        "devices": gpu_lines or ["No GPU information available"]
+        "devices": gpu_lines,
+        "detected": bool(gpu_lines)
     }
 
 
